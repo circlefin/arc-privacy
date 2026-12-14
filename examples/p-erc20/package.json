@@ -1,0 +1,24 @@
+{
+  "name": "p-erc20",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A private ERC-20 on the Arc Privacy Sector, deployed and used with @circle-fin/arc-privacy.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "tsx --tsconfig tsconfig.run.json src/main.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@circle-fin/arc-privacy": "file:../../arc-privacy",
+    "viem": "^2.33.0"
+  },
+  "devDependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@types/node": "^20.19.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.3"
+  }
+}

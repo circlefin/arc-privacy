@@ -1,0 +1,55 @@
+{
+  "name": "@circle-fin/arc-privacy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Low-level TypeScript client for the Arc Privacy Sector: chains, enclave keys, EIP-712 typed data, wire encoding, HPKE sealing, RPC calls, and contract helpers.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./testing": {
+      "import": {
+        "types": "./dist/esm/testing.d.ts",
+        "default": "./dist/esm/testing.js"
+      },
+      "require": {
+        "types": "./dist/cjs/testing.d.ts",
+        "default": "./dist/cjs/testing.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepare": "npm run build",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@hpke/core": "^1.9.0",
+    "@hpke/hybridkem-x-wing": "^0.7.0",
+    "ox": "^0.8.1"
+  },
+  "devDependencies": {
+    "ethers": "^6.14.4",
+    "typescript": "^5.8.3",
+    "viem": "^2.33.0"
+  }
+}
