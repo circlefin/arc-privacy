@@ -1,0 +1,8 @@
+{
+  // `npm start` runs with this config, so it loads the SDK copy in `node_modules`. The `paths` alias in
+  // `tsconfig.json` is only for type checks inside this repository.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {}
+  }
+}

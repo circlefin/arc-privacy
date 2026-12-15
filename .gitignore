@@ -1,0 +1,12 @@
+node_modules/
+arc-privacy/dist/
+*.tgz
+
+# Editors and IDEs
+.idea/
+*.iml
+.junie/
+.vscode/
+
+# macOS
+.DS_Store
