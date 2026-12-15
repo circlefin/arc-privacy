@@ -22,6 +22,7 @@ import { AbiParameters, Bytes, Hash, Hex, TypedData, type Address } from 'ox'
 import type { ApsChain } from './chains'
 import { PERMIT_LIFETIME_SECS, QUERY_FRESHNESS_FUTURE_SECS, TRANSACTION_PADDING_MARKER } from './constants'
 import type { ApsContext, ApsQueryContext, ApsSendContext } from './context'
+import { isApsGasTier } from './contracts/gasTiers'
 import { privacySector } from './contracts/privacySector'
 import { apsDomain } from './domain'
 import {
@@ -40,11 +41,12 @@ import type { ApsTransport } from './rpc'
 import { normalizeApsSignature } from './signature'
 import { signApsTypedData, typedDataFields, type ApsTypedData } from './typedData'
 import {
+  answerHex,
   assertWaitOptions,
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_UINT64,
   parseQuantity,
-  sleep,
+  sleepUntilNextPoll,
   throwIfAborted,
   toAddress,
   toHex,
@@ -58,8 +60,8 @@ export type ApsTransactionTypedData = ApsTypedData<'ApsTransaction', ApsTransact
  * `transaction` with `data` checked as hex of whole bytes and `to` as an address. The wire encoder
  * pads a partial byte, and a signer does not, so the enclave would recover another signer.
  *
- * Throws `InvalidApsPayloadError` for a target of `address(0)` or a nonce of `2^64 - 1`, which the
- * enclave rejects before the transaction runs.
+ * Throws `InvalidApsPayloadError` for a target of `address(0)`, a nonce of `2^64 - 1`, a nonce or
+ * expiry outside `uint64`, or an unknown `gasTier`.
  */
 export function canonicalTransaction(transaction: ApsTransaction): ApsTransaction {
   const to = toAddress(transaction.to, 'transaction target')
@@ -74,6 +76,9 @@ export function canonicalTransaction(transaction: ApsTransaction): ApsTransactio
   }
   if (typeof transaction.expiry !== 'bigint' || transaction.expiry < 0n || transaction.expiry > MAX_UINT64) {
     throw new InvalidApsPayloadError(`expiry ${String(transaction.expiry)} does not fit uint64`)
+  }
+  if (!isApsGasTier(transaction.gasTier)) {
+    throw new InvalidApsPayloadError(`gas tier ${String(transaction.gasTier)} is not Low, Medium, or High`)
   }
   return { ...transaction, to, data: toHex(transaction.data, 'transaction data') }
 }
@@ -129,16 +134,22 @@ export type SignedApsTransaction = {
 
 /**
  * The inverse of `encodeSignedApsTransaction`: the transaction the wire carries and its signature.
- * Throws `InvalidApsPayloadError` if `wire` does not decode as a signed transaction wire.
+ * Throws `InvalidHexError` if `wire` is not whole-byte hex, and `InvalidApsPayloadError` if `wire`
+ * is not a canonical signed transaction wire (including trailing bytes, dirty address high bytes,
+ * an unknown `gasTier`, or a non-normalized signature).
  */
 export function decodeSignedApsTransaction(wire: string): SignedApsTransaction {
   const hex = toHex(wire, 'wire')
   try {
     const [{ transaction, signature }] = AbiParameters.decode(SIGNED_APS_TRANSACTION_WIRE, hex)
-    return { transaction: transaction as ApsTransaction, signature }
+    // AbiParameters.decode ignores trailing bytes and dirty address high bytes.
+    if (encodeSignedApsTransaction(transaction as ApsTransaction, signature) === hex) {
+      return { transaction: transaction as ApsTransaction, signature }
+    }
   } catch {
-    throw new InvalidApsPayloadError('the wire does not decode as a signed ApsTransaction')
+    // The bytes do not decode, or a decoded field does not fit its type.
   }
+  throw new InvalidApsPayloadError('the wire does not decode as a signed ApsTransaction')
 }
 
 /** Signs `transaction` with `sign` and encodes the wire. Checks the signer when the context sets `address`. */
@@ -284,6 +295,7 @@ export async function waitForArcReceipt(
   const { timeoutMs = DEFAULT_WAIT_TIMEOUT_MS, intervalMs = 500, signal } = options
   const hash = toHex(transactionHash, 'transaction hash')
   const deadline = Date.now() + timeoutMs
+  const timedOut = () => new WaitTimeoutError(`Timed out after ${timeoutMs}ms waiting for the Arc receipt of ${hash}`)
   for (;;) {
     throwIfAborted(signal)
     let receipt: unknown
@@ -295,10 +307,7 @@ export async function waitForArcReceipt(
     }
     throwIfAborted(signal)
     if (receipt !== null && receipt !== undefined) return parseArcReceipt(hash, receipt)
-    if (Date.now() >= deadline) {
-      throw new WaitTimeoutError(`Timed out after ${timeoutMs}ms waiting for the Arc receipt of ${hash}`)
-    }
-    await sleep(intervalMs, signal)
+    await sleepUntilNextPoll(deadline, intervalMs, timedOut, signal)
   }
 }
 
@@ -312,9 +321,9 @@ function parseArcReceipt(hash: Hex.Hex, value: unknown): ArcReceipt {
     transactionHash: hash,
     blockNumber: parseQuantity(blockNumber, 'receipt block number'),
     logs: (Array.isArray(logs) ? logs : []).map((log: { address?: unknown; topics?: unknown; data?: unknown }) => ({
-      address: toHex(log.address, 'log address'),
-      topics: (Array.isArray(log.topics) ? log.topics : []).map((topic) => toHex(topic, 'log topic')),
-      data: toHex(log.data, 'log data'),
+      address: answerHex(log.address, 'log address'),
+      topics: (Array.isArray(log.topics) ? log.topics : []).map((topic) => answerHex(topic, 'log topic')),
+      data: answerHex(log.data, 'log data'),
     })),
   }
 }

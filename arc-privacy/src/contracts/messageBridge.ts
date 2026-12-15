@@ -25,7 +25,7 @@ import {
   answerHex,
   assertWaitOptions,
   DEFAULT_WAIT_TIMEOUT_MS,
-  sleep,
+  sleepUntilNextPoll,
   throwIfAborted,
   toBytes32,
   type WaitOptions,
@@ -90,6 +90,17 @@ async function waitForDelivery(
   const deadline = Date.now() + timeoutMs
   let lastStatus: MessageBridgeStatus | undefined
   let lastErrorCode: number | undefined
+  const timedOut = () => {
+    const detail =
+      lastErrorCode !== undefined
+        ? `the last request failed with RPC error ${lastErrorCode}`
+        : lastStatus === 'approved'
+          ? 'the message is approved but not yet received'
+          : 'the message has not been approved yet'
+    return new WaitTimeoutError(
+      `Timed out after ${timeoutMs}ms waiting for ${sector} delivery of message ${id}; ${detail}`,
+    )
+  }
   for (;;) {
     throwIfAborted(signal)
     try {
@@ -104,18 +115,7 @@ async function waitForDelivery(
       if (code === undefined || !TRANSIENT_RPC_ERROR_CODES.has(code)) throw error
       lastErrorCode = code
     }
-    if (Date.now() >= deadline) {
-      const detail =
-        lastErrorCode !== undefined
-          ? `the last request failed with RPC error ${lastErrorCode}`
-          : lastStatus === 'approved'
-            ? 'the message is approved but not yet received'
-            : 'the message has not been approved yet'
-      throw new WaitTimeoutError(
-        `Timed out after ${timeoutMs}ms waiting for ${sector} delivery of message ${id}; ${detail}`,
-      )
-    }
-    await sleep(intervalMs, signal)
+    await sleepUntilNextPoll(deadline, intervalMs, timedOut, signal)
   }
 }
 

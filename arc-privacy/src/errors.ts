@@ -242,6 +242,10 @@ function definePrivateFields(error: Error, fields: Record<string, unknown>): voi
  * calldata selector of a request that can name you. Read a revert reason by decoding
  * `result.Revert`, for example with viem's `decodeErrorResult`.
  */
+function variantTag(value: unknown): string {
+  return typeof value === 'object' && value !== null ? (Object.keys(value)[0] ?? 'unknown') : 'unknown'
+}
+
 export class ApsCallError extends ArcPrivacyError {
   override name = 'ApsCallError'
   declare readonly address: Address.Address
@@ -249,7 +253,7 @@ export class ApsCallError extends ArcPrivacyError {
   declare readonly result: ApsCallResult
 
   constructor(address: Address.Address, selector: Hex.Hex, result: ApsCallResult) {
-    super(`APS call did not succeed: ${Object.keys(result)[0] ?? 'unknown'}`)
+    super(`APS call did not succeed: ${variantTag(result)}`)
     definePrivateFields(this, { address, selector, result })
   }
 }
@@ -272,7 +276,7 @@ export class ApsExecutionError extends ArcPrivacyError {
       readonly submission?: SubmitApsTransactionResult | undefined
     },
   ) {
-    super(`APS transaction did not succeed: ${Object.keys(result)[0] ?? 'unknown'}`)
+    super(`APS transaction did not succeed: ${variantTag(result)}`)
     const receipt = context?.receipt ?? context?.submission?.receipt
     const fields: Record<string, unknown> = { result }
     if (receipt !== undefined) fields.receipt = receipt
@@ -350,7 +354,10 @@ export class ApsDeploymentError extends ArcPrivacyError {
 
   constructor(submission: SubmitApsTransactionResult) {
     const executed = submission.receipt.result
-    const outcome = 'Success' in executed ? 'Success without an address' : (Object.keys(executed)[0] ?? 'unknown')
+    const outcome =
+      typeof executed === 'object' && executed !== null && 'Success' in executed
+        ? 'Success without an address'
+        : variantTag(executed)
     super(`APS deployment did not succeed: ${outcome}`)
     definePrivateFields(this, { submission })
   }

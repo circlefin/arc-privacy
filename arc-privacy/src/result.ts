@@ -41,11 +41,15 @@ import type {
 } from './generated'
 import type { SubmitApsTransactionResult } from './transaction'
 
-function tagOf(
-  value: ApsQueryResult | ApsReceiptExecutionResult | ApsCallResult | ApsLogsResult | ApsBlockReceiptsResult,
-): string {
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function tagOf(value: unknown): string {
   // A unit variant, such as `Unauthorized`, is a bare string in JSON.
-  return typeof value === 'string' ? value : (Object.keys(value)[0] ?? 'unknown')
+  if (typeof value === 'string') return value
+  if (!isObject(value)) return value === null ? 'null' : typeof value
+  return Object.keys(value)[0] ?? 'unknown'
 }
 
 function unwrap<T>(value: T | undefined, expected: string, actual: string): T {
@@ -59,7 +63,7 @@ function unwrap<T>(value: T | undefined, expected: string, actual: string): T {
  * no grant covers. The enclave keeps a receipt only for a transaction it executed.
  */
 export function apsTransactionReceipt(answer: ApsQueryResult): ApsTransactionReceipt | null {
-  const receipt = typeof answer === 'object' && 'TransactionReceipt' in answer ? answer.TransactionReceipt : undefined
+  const receipt = isObject(answer) && 'TransactionReceipt' in answer ? answer.TransactionReceipt : undefined
   const read = unwrap(receipt, 'TransactionReceipt', tagOf(answer))
   if (read !== null) assertExecutionResult(read)
   return read
@@ -70,8 +74,12 @@ export type ApsBlockReceiptsMatch = Extract<ApsBlockReceiptsResult, { Matched: u
 
 /** The block receipt outcome, or `null` when the requested block has not finalized. */
 export function apsBlockReceiptsResult(answer: ApsQueryResult): ApsBlockReceiptsResult | null {
-  const result = typeof answer === 'object' && 'BlockReceipts' in answer ? answer.BlockReceipts : undefined
-  return unwrap(result, 'BlockReceipts', tagOf(answer))
+  const result = isObject(answer) && 'BlockReceipts' in answer ? answer.BlockReceipts : undefined
+  const read = unwrap(result, 'BlockReceipts', tagOf(answer))
+  if (read !== null && !isObject(read)) {
+    throw new UnexpectedApsAnswerError('BlockReceipts', tagOf(read))
+  }
+  return read
 }
 
 /** The complete matched answer, or `null`. Throws `ApsBlockReceiptsRejectedError` for a rejected query. */
@@ -80,25 +88,57 @@ export function apsBlockReceipts(answer: ApsQueryResult): ApsBlockReceiptsMatch 
   if (result === null) return null
   if ('Rejected' in result) throw new ApsBlockReceiptsRejectedError(result.Rejected)
   const matched = unwrap(result.Matched, 'Matched', tagOf(result))
-  if (!Array.isArray(matched?.grants)) throw new UnexpectedApsAnswerError('grants array', tagOf(result))
+  if (!isObject(matched) || !Array.isArray(matched.grants)) {
+    throw new UnexpectedApsAnswerError('grants array', tagOf(result))
+  }
+  if (!Array.isArray(matched.receipts)) {
+    throw new UnexpectedApsAnswerError('receipts array', tagOf(result))
+  }
   for (const receipt of matched.receipts) assertExecutionResult(receipt)
   return matched
 }
 
-const EXECUTION_TAGS = ['Success', 'Revert', 'Halt']
+const EXECUTION_TAGS = ['Success', 'Revert', 'Halt'] as const
 
 // The generated type cannot stop an older enclave that sends `Executed` or `Rejected` in place of
 // `result`. Check the shape here, so that a reader does not fail later on a missing field.
-function assertExecutionResult(receipt: ApsTransactionReceipt): void {
-  const result: unknown = (receipt as { result?: unknown }).result
-  if (typeof result !== 'object' || result === null) {
-    const arrived = ['Executed', 'Rejected'].find((key) => key in receipt) ?? 'unknown'
+function assertExecutionOutcome(result: unknown, receipt?: Record<string, unknown>): ApsReceiptExecutionResult {
+  if (!isObject(result)) {
+    const arrived =
+      receipt !== undefined ? (['Executed', 'Rejected'].find((key) => key in receipt) ?? 'unknown') : tagOf(result)
     throw new UnexpectedApsAnswerError('receipt result', arrived)
   }
   const keys = Object.keys(result)
-  if (keys.length !== 1 || !EXECUTION_TAGS.includes(keys[0])) {
-    throw new UnexpectedApsAnswerError('receipt result', keys[0] ?? 'unknown')
+  const tag = keys[0]
+  if (keys.length !== 1 || !EXECUTION_TAGS.includes(tag as (typeof EXECUTION_TAGS)[number])) {
+    throw new UnexpectedApsAnswerError('receipt result', tag ?? 'unknown')
   }
+  const variant = result[tag]
+  if (!isObject(variant) || !isObject(variant.gas) || typeof variant.gas.gasSpent !== 'number') {
+    throw new UnexpectedApsAnswerError('receipt result', tag)
+  }
+  if (tag === 'Success') {
+    const output = variant.output
+    const validOutput =
+      isObject(output) &&
+      (('Call' in output && typeof output.Call === 'string') || ('Create' in output && Array.isArray(output.Create)))
+    if (!validOutput) {
+      throw new UnexpectedApsAnswerError('receipt result', tag)
+    }
+  } else if (tag === 'Revert' && typeof variant.output !== 'string') {
+    throw new UnexpectedApsAnswerError('receipt result', tag)
+  }
+  return result as ApsReceiptExecutionResult
+}
+
+function assertExecutionResult(receipt: unknown): void {
+  if (!isObject(receipt)) {
+    throw new UnexpectedApsAnswerError('receipt', tagOf(receipt))
+  }
+  if (typeof receipt.commitment !== 'string') {
+    throw new UnexpectedApsAnswerError('receipt commitment', tagOf(receipt.commitment))
+  }
+  assertExecutionOutcome(receipt.result, receipt)
 }
 
 /**
@@ -107,8 +147,12 @@ function assertExecutionResult(receipt: ApsTransactionReceipt): void {
  */
 export function apsNonce(answer: ApsQueryResult): number {
   if (answer === 'Unauthorized') throw new ApsUnauthorizedError('Nonce')
-  const nonce = typeof answer === 'object' && 'Nonce' in answer ? answer.Nonce : undefined
-  return unwrap(nonce, 'Nonce', tagOf(answer))
+  const nonce = isObject(answer) && 'Nonce' in answer ? answer.Nonce : undefined
+  const read = unwrap(nonce, 'Nonce', tagOf(answer))
+  if (typeof read !== 'number' || !Number.isSafeInteger(read) || read < 0) {
+    throw new UnexpectedApsAnswerError('Nonce integer', tagOf(read))
+  }
+  return read
 }
 
 /**
@@ -117,17 +161,26 @@ export function apsNonce(answer: ApsQueryResult): number {
  */
 export function apsCallResult(answer: ApsQueryResult): ApsCallResult {
   if (answer === 'Unauthorized') throw new ApsUnauthorizedError('Call')
-  const result = typeof answer === 'object' && 'Call' in answer ? answer.Call : undefined
-  return unwrap(result, 'Call', tagOf(answer))
+  const result = isObject(answer) && 'Call' in answer ? answer.Call : undefined
+  const read = unwrap(result, 'Call', tagOf(answer))
+  if (!isObject(read)) {
+    throw new UnexpectedApsAnswerError('Call', tagOf(read))
+  }
+  return read
 }
 
 /** The outcome inside a `Logs` answer: the logs that matched, or why the enclave refused the filter. */
 export function apsLogsResult(answer: ApsQueryResult): ApsLogsResult {
-  const result = typeof answer === 'object' && 'Logs' in answer ? answer.Logs : undefined
+  const result = isObject(answer) && 'Logs' in answer ? answer.Logs : undefined
   const read = unwrap(result, 'Logs', tagOf(answer))
+  if (!isObject(read)) {
+    throw new UnexpectedApsAnswerError('Logs', tagOf(read))
+  }
   if ('Matched' in read) {
     const matched = read.Matched
-    if (!Array.isArray(matched?.logs)) throw new UnexpectedApsAnswerError('logs array', tagOf(read))
+    if (!isObject(matched) || !Array.isArray(matched.logs)) {
+      throw new UnexpectedApsAnswerError('logs array', tagOf(read))
+    }
     if (matched.grants !== null && !Array.isArray(matched.grants)) {
       throw new UnexpectedApsAnswerError('grants array or null', tagOf(read))
     }
@@ -150,14 +203,18 @@ export function apsLogs(answer: ApsQueryResult): ApsLog[] {
  * Throws if the logs matched instead.
  */
 export function apsLogsRejection(result: ApsLogsResult): ApsLogsRejection {
-  const rejected = 'Rejected' in result ? result.Rejected : undefined
+  const rejected = isObject(result) && 'Rejected' in result ? result.Rejected : undefined
   return unwrap(rejected, 'Rejected', tagOf(result))
 }
 
 /** The runtime code inside a `Code` answer: `0x` for an account without code. */
 export function apsCode(answer: ApsQueryResult): Hex.Hex {
-  const code = typeof answer === 'object' && 'Code' in answer ? answer.Code : undefined
-  return unwrap(code, 'Code', tagOf(answer))
+  const code = isObject(answer) && 'Code' in answer ? answer.Code : undefined
+  const read = unwrap(code, 'Code', tagOf(answer))
+  if (typeof read !== 'string') {
+    throw new UnexpectedApsAnswerError('Code hex', tagOf(read))
+  }
+  return read
 }
 
 /**
@@ -168,13 +225,21 @@ export function apsCode(answer: ApsQueryResult): Hex.Hex {
  * signer read another account's history.
  * Each page includes its applicable grant conditions. Use these conditions to check the authorized
  * block ranges.
- * Throws `UnexpectedApsAnswerError` when the page has no grants array.
+ * Throws `UnexpectedApsAnswerError` when the page has no grants array, entries array, or valid `next_block`.
  */
 export function apsCommitments(answer: ApsQueryResult): ApsCommitmentPage {
   if (answer === 'Unauthorized') throw new ApsUnauthorizedError('Commitments')
-  const page = typeof answer === 'object' && 'Commitments' in answer ? answer.Commitments : undefined
+  const page = isObject(answer) && 'Commitments' in answer ? answer.Commitments : undefined
   const read = unwrap(page, 'Commitments', tagOf(answer))
-  if (!Array.isArray(read?.grants)) throw new UnexpectedApsAnswerError('grants array', tagOf(answer))
+  if (!isObject(read) || !Array.isArray(read.grants)) {
+    throw new UnexpectedApsAnswerError('grants array', tagOf(answer))
+  }
+  if (!Array.isArray(read.entries)) {
+    throw new UnexpectedApsAnswerError('entries array', tagOf(answer))
+  }
+  if (typeof read.next_block !== 'number' || !Number.isSafeInteger(read.next_block) || read.next_block < 0) {
+    throw new UnexpectedApsAnswerError('next_block integer', tagOf(answer))
+  }
   return read
 }
 
@@ -185,7 +250,7 @@ export function apsCommitments(answer: ApsQueryResult): ApsCommitmentPage {
  * no grant from that address covers it. Decode the wire with `decodeApsTransactionAnswer`.
  */
 export function apsTransaction(answer: ApsQueryResult): Hex.Hex | null {
-  const wire = typeof answer === 'object' && 'Transaction' in answer ? answer.Transaction : undefined
+  const wire = isObject(answer) && 'Transaction' in answer ? answer.Transaction : undefined
   return unwrap(wire, 'Transaction', tagOf(answer))
 }
 
@@ -199,11 +264,7 @@ export function apsExecuted(receipt: ApsTransactionReceipt): ApsReceiptExecution
 
 /** Whether an executed transaction or a private call succeeded. */
 export function isSuccess(result: ApsReceiptExecutionResult | ApsCallResult): boolean {
-  return 'Success' in result
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+  return isObject(result) && 'Success' in result
 }
 
 /** The `Success` variant of `ApsReceiptExecutionResult`. */
@@ -267,13 +328,14 @@ export function assertApsSuccess(
  * `UnexpectedApsAnswerError` on a creation.
  */
 export function apsReturnData(result: ApsReceiptExecutionResult): Hex.Hex {
-  const { output } = assertApsSuccess(result).Success
+  const { output } = assertApsSuccess(assertExecutionOutcome(result)).Success
   return unwrap('Call' in output ? output.Call : undefined, 'Call output', 'Create output')
 }
 
 /** Gas limit Arc charged for this submission and logged in `TransactSubmitted`, reported as `gasSpent`. */
 export function apsGasSpent(result: ApsReceiptExecutionResult): number {
-  if ('Success' in result) return result.Success.gas.gasSpent
-  if ('Revert' in result) return result.Revert.gas.gasSpent
-  return result.Halt.gas.gasSpent
+  const executed = assertExecutionOutcome(result)
+  if ('Success' in executed) return executed.Success.gas.gasSpent
+  if ('Revert' in executed) return executed.Revert.gas.gasSpent
+  return executed.Halt.gas.gasSpent
 }

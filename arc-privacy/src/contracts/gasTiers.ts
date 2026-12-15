@@ -53,10 +53,14 @@ const TIER_NAMES = {
 } as const satisfies { [K in ApsGasTier]: keyof GasTierPayloadSizes }
 const MAX_UINT32 = 2 ** 32 - 1
 
+/** Whether `value` is a known `ApsGasTier` (`Low`, `Medium`, or `High`). */
+export function isApsGasTier(value: unknown): value is ApsGasTier {
+  return typeof value === 'number' && value in TIER_NAMES
+}
+
 function tierName(tier: ApsGasTier): keyof GasTierPayloadSizes {
-  const name: keyof GasTierPayloadSizes | undefined = TIER_NAMES[tier]
-  if (name === undefined) throw new InvalidApsPayloadError(`gas tier ${String(tier)} is not Low, Medium, or High`)
-  return name
+  if (!isApsGasTier(tier)) throw new InvalidApsPayloadError(`gas tier ${String(tier)} is not Low, Medium, or High`)
+  return TIER_NAMES[tier]
 }
 
 function checkedPayloadSizes(sizes: GasTierPayloadSizes): GasTierPayloadSizes {

@@ -130,6 +130,21 @@ export function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError(signal)
 }
 
+/**
+ * Sleeps until the next poll interval or `deadline`, whichever is sooner. Throws `timedOut()`
+ * without sleeping when `deadline` has already passed.
+ */
+export async function sleepUntilNextPoll(
+  deadline: number,
+  intervalMs: number,
+  timedOut: () => Error,
+  signal?: AbortSignal,
+): Promise<void> {
+  const remainingMs = deadline - Date.now()
+  if (remainingMs <= 0) throw timedOut()
+  await sleep(Math.min(intervalMs, remainingMs), signal)
+}
+
 export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   throwIfAborted(signal)
   await new Promise<void>((resolve) => {

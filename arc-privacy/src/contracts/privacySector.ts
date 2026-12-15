@@ -20,7 +20,7 @@ import type { ApsChain } from '../chains'
 import type { ArcTransactionRequest } from '../context'
 import { InvalidResponseError } from '../errors'
 import type { ApsGasTier } from '../generated'
-import { toHex } from '../utils'
+import { answerHex } from '../utils'
 import { privacySectorAbi } from './abis'
 import { encodeContractFunction } from './encoding'
 
@@ -69,8 +69,8 @@ export const privacySector = {
         (log) => log.address.toLowerCase() === address && log.topics[0]?.toLowerCase() === transactSubmittedSelector,
       )
       .map((log) => {
-        const topics = log.topics.map((topic) => toHex(topic, 'TransactSubmitted topic'))
-        const data = toHex(log.data, 'TransactSubmitted data')
+        const topics = log.topics.map((topic) => answerHex(topic, 'TransactSubmitted topic'))
+        const data = answerHex(log.data, 'TransactSubmitted data')
         let event: TransactSubmitted
         try {
           const { commitment, ciphertext, gasTier, gasLimit } = AbiEvent.decode(transactSubmitted, { topics, data })

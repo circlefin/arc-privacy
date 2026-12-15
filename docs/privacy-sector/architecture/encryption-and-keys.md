@@ -31,7 +31,7 @@ Each share holder's AWS KMS key policy enforces this role separation directly ag
 - `kms:Decrypt` is permitted only for approved target roles and approved runtime PCR0, PCR1, and PCR2 values.
 - All other cryptographic KMS operations (`Encrypt`, `ReEncrypt`, `GenerateDataKeyWithoutPlaintext`, grants, and key deletion) are prohibited so nobody outside an approved dealer enclave can wrap a chosen key under a share key.
 
-All production AWS KMS connections from enclaves require **TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768`)** and fail closed with no classical fallback. The parent host proxy forwards encrypted TLS bytes without terminating TLS.
+All production AWS KMS connections from enclaves require **TLS 1.3 with hybrid post-quantum key exchange (`X25519MLKEM768`)** and fail closed with no classical fallback. TLS terminates inside the enclave, so the parent host forwards the AWS TLS traffic but cannot read it.
 
 ## Signed enclave policy approval
 
@@ -137,7 +137,7 @@ Transactions and queries prevent replay differently because only transactions re
 | `ApsQueryRequest` | `signedAt` + `resultKeyHash` | Checked against the enclave's wall clock `now` (Unix seconds): `now - 90 <= signedAt <= now + 30`. Sign immediately before sending. |
 | `ApsPermit` | `signedAt` + `resultKeyHash` | Checked against the enclave's wall clock `now` (Unix seconds): valid on `[signedAt - 30, signedAt + 1800)` (`PERMIT_LIFETIME_SECS`, 30 minutes). |
 
-The query window is intentionally asymmetric: 90 seconds in the past leaves room for signing latency, while 30 seconds in the future limits pre-signed batches. Checking against the enclave's wall clock rather than block timestamps prevents block producers from influencing query freshness and keeps queries working during a chain stall. Always sign a fresh `ApsQueryRequest` when retrying a failed query.
+The query window is intentionally asymmetric: 90 seconds in the past leaves room for signing latency, while 30 seconds in the future limits pre-signed batches. Checking against the enclave's wall clock rather than block timestamps keeps block producers out of query freshness and keeps queries working during a chain stall. In a Nitro Sandbox the enclave requires only that it reads its clock from `kvm-clock`, which is assumed, pending AWS confirmation, to come from the instance that hosts it; treat that clock as one the host may be able to move. Always sign a fresh `ApsQueryRequest` when retrying a failed query.
 
 ## Related pages
 

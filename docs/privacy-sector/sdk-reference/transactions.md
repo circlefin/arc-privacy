@@ -89,11 +89,11 @@ function waitForArcReceipt(
 ): Promise<ArcReceipt>
 ```
 
-Polls `eth_getTransactionReceipt` (default `intervalMs: 500`, `timeoutMs: 60_000`) until the Arc transaction is included.
+Polls `eth_getTransactionReceipt` (default `intervalMs: 500`, `timeoutMs: 60_000`) until the Arc transaction is included, capping each sleep to the remaining time so one final poll runs at `timeoutMs`.
 
 - Throws `ArcTransactionRevertedError` when the receipt has `status: '0x0'`.
-- Throws `InvalidResponseError` when `status` is neither `'0x0'` nor `'0x1'` or `blockNumber` is malformed.
-- Throws `InvalidHexError` when `transactionHash` or receipt log `address`, `topics`, or `data` is malformed hex.
+- Throws `InvalidResponseError` when `status` is neither `'0x0'` nor `'0x1'`, `blockNumber` is malformed, or receipt log `address`, `topics`, or `data` is malformed hex.
+- Throws `InvalidHexError` when `transactionHash` is malformed hex.
 - Throws `WaitTimeoutError` when `timeoutMs` elapses.
 
 ### `apsExpiry`
@@ -172,7 +172,7 @@ function apsTransactionTypedData(
 ): ApsTransactionTypedData
 ```
 
-Builds the EIP-712 typed data object for `transaction` under `apsDomain(aps)`. Validates `to` (non-zero, valid checksum), `nonce` (must not be `MAX_UINT64`), and `data` (whole-byte `0x` hex), throwing `InvalidHexError` or `InvalidApsPayloadError` on invalid input.
+Builds the EIP-712 typed data object for `transaction` under `apsDomain(aps)`. Validates `to` (non-zero, valid checksum), `nonce` (fits `uint64` and is not `MAX_UINT64`), `expiry` (fits `uint64`), `gasTier` (`Low`, `Medium`, or `High`), and `data` (whole-byte `0x` hex), throwing `InvalidHexError` or `InvalidApsPayloadError` on invalid input.
 
 ### `apsTransactionEncodeType`
 
@@ -203,7 +203,7 @@ Signs `transaction` through `aps.sign`, normalizes the signature to low-`s` 65-b
 function encodeSignedApsTransaction(transaction: ApsTransaction, signature: string): Hex.Hex
 ```
 
-Normalizes `signature` (`InvalidSignatureError` if invalid) and ABI-encodes `(transaction, signature)` as the single-tuple `SignedApsTransactionWire`. Throws `InvalidApsPayloadError` if any field is out of range (such as `nonce > MAX_UINT64`), `to` is `address(0)`, or `nonce === MAX_UINT64`.
+Normalizes `signature` (`InvalidSignatureError` if invalid) and ABI-encodes `(transaction, signature)` as the single-tuple `SignedApsTransactionWire`. Throws `InvalidApsPayloadError` if any field is out of range (such as `nonce > MAX_UINT64`), `gasTier` is unknown, `to` is `address(0)`, or `nonce === MAX_UINT64`.
 
 ### `decodeSignedApsTransaction`
 
@@ -211,7 +211,7 @@ Normalizes `signature` (`InvalidSignatureError` if invalid) and ABI-encodes `(tr
 function decodeSignedApsTransaction(wire: string): SignedApsTransaction
 ```
 
-Inverse of `encodeSignedApsTransaction`. Decodes an unpadded `SignedApsTransactionWire` into `{ transaction, signature }`. Throws `InvalidHexError` if `wire` is not whole-byte hex, or `InvalidApsPayloadError` if ABI decoding fails.
+Inverse of `encodeSignedApsTransaction`. Decodes an unpadded `SignedApsTransactionWire` into `{ transaction, signature }` and verifies canonical re-encoding via `encodeSignedApsTransaction`. Throws `InvalidHexError` if `wire` is not whole-byte hex, or `InvalidApsPayloadError` if ABI decoding fails or the wire is non-canonical (trailing bytes, dirty address high bytes, unknown `gasTier`, or non-normalized signature).
 
 ## Padding, sealing, and decoding
 

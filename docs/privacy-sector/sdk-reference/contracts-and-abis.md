@@ -356,8 +356,8 @@ Helpers for `ContractFactory` on APS (`0x3600...000a`). All APS deployments go t
 | `contractFactory.deployDeterministic` | `(aps: ApsSendContext, parameters: { readonly salt: Hex.Hex; readonly initCode: Hex.Hex } & ApsWriteOptions, options?: Omit<SubmitApsTransactionOptions, 'throwOnRevert'>) => Promise<DeployResult>` | Deterministic deployment under 32-byte `salt`. Throws `ApsDeploymentError` on failure. |
 | `contractFactory.isDeployer` | `(aps: ApsQueryContext, account: Address.Address) => Promise<boolean>` | Checks whether `account` is approved to deploy. |
 | `contractFactory.deploymentNonce` | `(aps: ApsQueryContext) => Promise<bigint>` | Reads the signer's factory deployment nonce (distinct from the private tx nonce). |
-| `contractFactory.predictAddress` | `(aps: { readonly chain: ApsChain }, parameters: { readonly deployer: Address.Address; readonly deploymentNonce: bigint } & InitCodeOrHash) => Address.Address` | Computes the CREATE2 address of `deploy` locally. |
-| `contractFactory.predictDeterministicAddress` | `(aps: { readonly chain: ApsChain }, parameters: { readonly deployer: Address.Address; readonly salt: Hex.Hex } & InitCodeOrHash) => Address.Address` | Computes the CREATE2 address of `deployDeterministic` locally. |
+| `contractFactory.predictAddress` | `(aps: { readonly chain: ApsChain }, parameters: { readonly deployer: Address.Address; readonly deploymentNonce: bigint } & InitCodeOrHash) => Address.Address` | Computes the CREATE2 address of `deploy` locally. Throws `InvalidHexError` for malformed `deployer`/`initCode`/`initCodeHash` and `InvalidApsPayloadError` for `deploymentNonce` outside `uint64`. |
+| `contractFactory.predictDeterministicAddress` | `(aps: { readonly chain: ApsChain }, parameters: { readonly deployer: Address.Address; readonly salt: Hex.Hex } & InitCodeOrHash) => Address.Address` | Computes the CREATE2 address of `deployDeterministic` locally. Throws `InvalidHexError` for malformed `deployer`, `salt`, `initCode`, or `initCodeHash`. |
 
 ```ts
 type InitCodeOrHash = { readonly initCode: Hex.Hex } | { readonly initCodeHash: Hex.Hex }

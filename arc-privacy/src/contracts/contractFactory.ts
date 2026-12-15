@@ -18,10 +18,10 @@ import { AbiParameters, ContractAddress, Hash, Hex, type Address } from 'ox'
 
 import type { ApsChain } from '../chains'
 import type { ApsQueryContext, ApsSendContext } from '../context'
-import { ApsDeploymentError } from '../errors'
+import { ApsDeploymentError, InvalidApsPayloadError } from '../errors'
 import { apsReturnData, isSuccess, type SuccessfulSubmitApsTransactionResult } from '../result'
 import type { SubmitApsTransactionOptions, SubmitApsTransactionResult } from '../transaction'
-import { toBytes32, toHex } from '../utils'
+import { MAX_UINT64, toAddress, toBytes32, toHex } from '../utils'
 import { contractFactoryAbi } from './abis'
 import { decodeContractResult, encodeContractFunction } from './encoding'
 import { readApsContract, writeApsContract, type ApsWriteOptions } from './generic'
@@ -159,37 +159,50 @@ export const contractFactory = {
   /**
    * The address `deploy` creates for `deployer` at `deploymentNonce`, computed locally. The
    * deployment nonce is the one `deploymentNonce` reads, not the private transaction nonce.
+   * Throws `InvalidHexError` for a malformed `deployer`, `initCode`, or `initCodeHash`, and
+   * `InvalidApsPayloadError` for a `deploymentNonce` outside `uint64`.
    */
   predictAddress(
     aps: { readonly chain: ApsChain },
     parameters: { readonly deployer: Address.Address; readonly deploymentNonce: bigint } & InitCodeOrHash,
   ): Address.Address {
+    const deployer = toAddress(parameters.deployer, 'deployer')
+    if (
+      typeof parameters.deploymentNonce !== 'bigint' ||
+      parameters.deploymentNonce < 0n ||
+      parameters.deploymentNonce > MAX_UINT64
+    ) {
+      throw new InvalidApsPayloadError(`deploymentNonce ${String(parameters.deploymentNonce)} does not fit uint64`)
+    }
+    const bytecodeHash = initCodeHashOf(parameters)
     const salt = Hash.keccak256(
-      AbiParameters.encode(SALT_PARAMETERS, [DEPLOY_TAG, parameters.deployer, parameters.deploymentNonce]),
+      AbiParameters.encode(SALT_PARAMETERS, [DEPLOY_TAG, deployer, parameters.deploymentNonce]),
     )
     return ContractAddress.fromCreate2({
       from: aps.chain.contracts.contractFactory,
       salt,
-      bytecodeHash: initCodeHashOf(parameters),
+      bytecodeHash,
     })
   },
 
-  /** The address `deployDeterministic` creates for `deployer` under `salt`, computed locally. */
+  /**
+   * The address `deployDeterministic` creates for `deployer` under `salt`, computed locally.
+   * Throws `InvalidHexError` for a malformed `deployer`, `salt`, `initCode`, or `initCodeHash`.
+   */
   predictDeterministicAddress(
     aps: { readonly chain: ApsChain },
     parameters: { readonly deployer: Address.Address; readonly salt: Hex.Hex } & InitCodeOrHash,
   ): Address.Address {
+    const deployer = toAddress(parameters.deployer, 'deployer')
+    const deterministicSalt = toBytes32(parameters.salt, 'salt')
+    const bytecodeHash = initCodeHashOf(parameters)
     const salt = Hash.keccak256(
-      AbiParameters.encode(DETERMINISTIC_SALT_PARAMETERS, [
-        DEPLOY_DETERMINISTIC_TAG,
-        parameters.deployer,
-        toBytes32(parameters.salt, 'salt'),
-      ]),
+      AbiParameters.encode(DETERMINISTIC_SALT_PARAMETERS, [DEPLOY_DETERMINISTIC_TAG, deployer, deterministicSalt]),
     )
     return ContractAddress.fromCreate2({
       from: aps.chain.contracts.contractFactory,
       salt,
-      bytecodeHash: initCodeHashOf(parameters),
+      bytecodeHash,
     })
   },
 }

@@ -43,6 +43,7 @@ import {
   GrantResourceKind,
   apsLocaldev,
   contractFactory,
+  contractFactoryAbi,
   createApsConnection,
   grantRegistry,
   queryApsLogs,
@@ -59,7 +60,7 @@ import {
 
 const RPC_URL = process.env.ARC_RPC ?? 'http://127.0.0.1:8545'
 // Accounts 0 and 8 of the localdev `test … junk` mnemonic. Account 0 has Arc funds. Account 8 is the
-// genesis admin, which owns AccessPolicy.
+// genesis admin, which owns ContractFactory and AccessPolicy.
 const RELAYER_KEY = (process.env.RELAYER_PRIVATE_KEY ??
   '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80') as Hex
 const ADMIN_KEY = (process.env.ADMIN_PRIVATE_KEY ??
@@ -190,7 +191,18 @@ async function setup(
 ): Promise<Token> {
   const { admin, issuer, alice, bob } = accounts
 
-  console.log('1. Deploy the token and enroll it in AccessPolicy')
+  console.log('1. Approve the issuer as a deployer, deploy the token, and enroll it in AccessPolicy')
+  await writeApsContract(
+    contextFor(admin),
+    {
+      address: apsLocaldev.contracts.contractFactory,
+      abi: contractFactoryAbi,
+      functionName: 'addDeployer',
+      args: [issuer.address],
+      gasTier: ApsGasTier.Low,
+    },
+    { throwOnRevert: true },
+  )
   const token = await deployToken(contextFor, issuer)
   await enrollToken(contextFor, token, admin, issuer)
 

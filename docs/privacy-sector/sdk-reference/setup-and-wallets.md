@@ -153,7 +153,7 @@ Holds the raw lowercase 1,216-byte X-Wing public key hex alongside the parsed We
 function normalizeEnclavePublicKeyHex(value: string | Uint8Array): Hex.Hex
 ```
 
-Converts a byte array or hex string (with or without `0x`, any case) to lowercase `0x`-prefixed hex. Throws `InvalidEnclavePublicKeyError` if a string is empty, odd-length, or contains non-hex characters. Does not check X-Wing key length or validity.
+Converts a byte array or hex string (with or without `0x`, any case) to lowercase `0x`-prefixed hex. Throws `InvalidEnclavePublicKeyError` if a `Uint8Array` is empty, or if a string is empty, odd-length, or contains non-hex characters. Does not check X-Wing key length or validity.
 
 ### `parseEnclavePublicKey`
 

@@ -33,7 +33,12 @@ export type EnclavePublicKey = {
  * without `0x`, in any case. `parseEnclavePublicKey` checks the length and the key itself.
  */
 export function normalizeEnclavePublicKeyHex(value: string | Uint8Array): Hex.Hex {
-  if (typeof value !== 'string') return Hex.fromBytes(value)
+  if (typeof value !== 'string') {
+    if (value.length === 0) {
+      throw new InvalidEnclavePublicKeyError('enclave public key must not be empty')
+    }
+    return Hex.fromBytes(value)
+  }
   const digits = value.replace(/^0x/i, '')
   if (digits.length === 0 || digits.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(digits)) {
     throw new InvalidEnclavePublicKeyError('enclave public key is not non-empty byte-aligned hex')

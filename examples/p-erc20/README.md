@@ -2,7 +2,7 @@
 
 This example deploys `PrivateERC20` (`pTOKN`, 6 decimals) to the Arc Privacy Sector (APS) and uses it with `@circle-fin/arc-privacy` and viem. `src/main.ts` runs these steps on a localdev APS testnet:
 
-1. Deploy the token through `ContractFactory`, set its policies in `AccessPolicy`, and enroll it. `balanceOf` and `allowance` are `Restricted`, every other function is `Public`, and `Transfer` and `Approval` are `Restricted` events. Queries may run only the views.
+1. Approve the issuer as a deployer on `ContractFactory`, deploy the token, set its policies in `AccessPolicy`, and enroll it. `balanceOf` and `allowance` are `Restricted`, every other function is `Public`, and `Transfer` and `Approval` are `Restricted` events. Queries may run only the views.
 2. Mint to alice and bob.
 3. alice reads her balance. She cannot read bob's.
 4. alice sends tokens to bob.
@@ -11,7 +11,7 @@ This example deploys `PrivateERC20` (`pTOKN`, 6 decimals) to the Arc Privacy Sec
 7. Public queries read the public fields `name`, `symbol`, `decimals`, and `totalSupply`, with no signer.
 8. alice grants dave, an auditor, a read of her `Transfer` logs. dave still cannot call `balanceOf` for her account.
 
-A relayer key pays the Arc gas for every private transaction. The token accounts (issuer, alice, bob, carol, dave) are fresh keys with no Arc funds. The `AccessPolicy` owner on localdev is the genesis admin.
+A relayer key pays the Arc gas for every private transaction. The token accounts (issuer, alice, bob, carol, dave) are fresh keys with no Arc funds. The `ContractFactory` and `AccessPolicy` owner on localdev is the genesis admin.
 
 The [Arc Privacy Sector documentation book](../../docs/privacy-sector/README.md) explains each SDK call.
 
@@ -74,7 +74,7 @@ The grant still reveals alice's balance. It covers every `Transfer` since the de
 - Foundry
 - A localdev APS testnet with its RPC at `http://127.0.0.1:8545`
 
-The example runs only on a localdev APS testnet. Set `ARC_RPC` to change the URL of that testnet. The relayer and the `AccessPolicy` owner default to localdev accounts 0 and 8 of the `test … junk` mnemonic. Set `RELAYER_PRIVATE_KEY` and `ADMIN_PRIVATE_KEY` to change them. The admin key must be the `AccessPolicy` owner, because only the owner can call `setPolicyManager` and `enroll`.
+The example runs only on a localdev APS testnet. Set `ARC_RPC` to change the URL of that testnet. The relayer and the admin default to localdev accounts 0 and 8 of the `test … junk` mnemonic. Set `RELAYER_PRIVATE_KEY` and `ADMIN_PRIVATE_KEY` to change them. The admin key must own both `ContractFactory` and `AccessPolicy`, because only the owner can call `addDeployer`, `setPolicyManager`, and `enroll`.
 
 ## Run
 
@@ -100,7 +100,7 @@ npm start
 ## Sample output
 
 ```text
-1. Deploy the token and enroll it in AccessPolicy
+1. Approve the issuer as a deployer, deploy the token, and enroll it in AccessPolicy
   deployed at 0x42855d16aa5127d00db5a8b5aea8def60bc70a13 in Arc block 3767
   enrolled: balanceOf, allowance, Transfer, and Approval are Restricted, the rest is Public
   queries may run only the views

@@ -125,7 +125,7 @@ function listApsCommitments(
 ): Promise<ApsCommitmentListing>
 ```
 
-Pages through `queryApsCommitments` automatically until `toBlock` or the finalized tip, returning `{ entries, nextBlock }`. Throws `ApsUnauthorizedError` as `queryApsCommitments` does. For another account where grant coverage changes over time, prefer `queryApsCommitments` to inspect each page's `grants`.
+Pages through `queryApsCommitments` automatically until `toBlock` or the finalized tip, returning `{ entries, nextBlock }`. Throws `ApsUnauthorizedError` as `queryApsCommitments` does, and `InvalidResponseError` if a page returns `next_block` below the requested block or equal to it with non-empty entries. For another account where grant coverage changes over time, prefer `queryApsCommitments` to inspect each page's `grants`.
 
 ### `queryApsTransaction`
 
@@ -154,8 +154,8 @@ Polling and retry behavior:
 
 - With `options.expiry`: whenever a poll returns no receipt, checks Arc's `finalized` block timestamp. Once a finalized Arc block is past `expiry`, sends a `Commitments` query for that block to confirm the enclave finalized it, reads the receipt one last time, and throws `ApsTransactionExpiredError` if still absent. Under a permit that omits `Commitments`, `options.expiry` is ignored and polling continues until `timeoutMs`.
 - Transient RPC errors (`-32005`, `-32006`, `-32007`, `-32603`) retry until `timeoutMs`.
-- On a single `-32602` (`InvalidRequest`), re-signs the query once and retries; a second consecutive `-32602` throws.
-- Without a permit, one signed query is reused for 60 seconds (`QUERY_FRESHNESS_PAST_SECS - 30`) before signing a fresh one. With a permit, each poll seals a fresh permit query without prompting the wallet.
+- On `-32602` (`InvalidRequest`), signs a new query of the kind that failed (`Receipt` or `Commitments`) and retries once; a second consecutive `-32602` from the same kind throws (only a successful read of that kind resets its retry budget).
+- Without a permit, one signed query is reused for 60 seconds (`QUERY_FRESHNESS_PAST_SECS - 30`) before signing a fresh one. A still-fresh query (under 90 seconds old) is reused for the last poll at `timeoutMs`, while a query that has reached 90 seconds is always re-signed before sending. No new query is signed once `timeoutMs` passes; each sleep is capped to the remaining time so one final poll runs at `timeoutMs`. With a permit, each poll seals a fresh permit query without prompting the wallet.
 - Throws `WaitTimeoutError` on timeout, `ApsPermitError` immediately on a permit error, and `UnexpectedApsAnswerError` if another commitment's receipt arrives.
 
 ```ts
@@ -372,16 +372,16 @@ Enclave answers are externally tagged JSON enums (data variants are single-key o
 
 | Function | Signature | Behavior and errors |
 | --- | --- | --- |
-| `apsTransactionReceipt` | `(answer: ApsQueryResult) => ApsTransactionReceipt \| null` | Unwraps `TransactionReceipt` and validates that `receipt.result` is `Success`, `Revert`, or `Halt` |
+| `apsTransactionReceipt` | `(answer: ApsQueryResult) => ApsTransactionReceipt \| null` | Unwraps `TransactionReceipt` and validates `receipt.commitment` and that `receipt.result` is a valid `Success`, `Revert`, or `Halt` outcome |
 | `apsBlockReceiptsResult` | `(answer: ApsQueryResult) => ApsBlockReceiptsResult \| null` | Unwraps `BlockReceipts` (`null` if block not finalized) |
-| `apsBlockReceipts` | `(answer: ApsQueryResult) => ApsBlockReceiptsMatch \| null` | Unwraps `BlockReceipts`; throws `ApsBlockReceiptsRejectedError` on `Rejected`, validates `grants` array and every receipt's `result` |
-| `apsNonce` | `(answer: ApsQueryResult) => number` | Unwraps `Nonce`; throws `ApsUnauthorizedError('Nonce')` on `'Unauthorized'` |
-| `apsCallResult` | `(answer: ApsQueryResult) => ApsCallResult` | Unwraps `Call`; throws `ApsUnauthorizedError('Call')` on `'Unauthorized'` |
+| `apsBlockReceipts` | `(answer: ApsQueryResult) => ApsBlockReceiptsMatch \| null` | Unwraps `BlockReceipts`; throws `ApsBlockReceiptsRejectedError` on `Rejected`, validates `grants` and `receipts` arrays and every receipt's `commitment` and `result` |
+| `apsNonce` | `(answer: ApsQueryResult) => number` | Unwraps `Nonce` (validates non-negative safe integer); throws `ApsUnauthorizedError('Nonce')` on `'Unauthorized'` |
+| `apsCallResult` | `(answer: ApsQueryResult) => ApsCallResult` | Unwraps `Call` (validates object shape); throws `ApsUnauthorizedError('Call')` on `'Unauthorized'` |
 | `apsLogsResult` | `(answer: ApsQueryResult) => ApsLogsResult` | Unwraps `Logs` and validates `Matched.logs` and `Matched.grants` shapes |
 | `apsLogs` | `(answer: ApsQueryResult) => ApsLog[]` | Unwraps `Logs.Matched.logs`; throws `ApsLogsRejectedError` on `Rejected` |
 | `apsLogsRejection` | `(result: ApsLogsResult) => ApsLogsRejection` | Unwraps `Rejected` from an `ApsLogsResult`; throws `UnexpectedApsAnswerError` if `Matched` |
-| `apsCode` | `(answer: ApsQueryResult) => Hex.Hex` | Unwraps `Code` bytecode hex |
-| `apsCommitments` | `(answer: ApsQueryResult) => ApsCommitmentPage` | Unwraps `Commitments`; throws `ApsUnauthorizedError('Commitments')` on `'Unauthorized'` and validates `grants` array |
+| `apsCode` | `(answer: ApsQueryResult) => Hex.Hex` | Unwraps `Code` bytecode hex string |
+| `apsCommitments` | `(answer: ApsQueryResult) => ApsCommitmentPage` | Unwraps `Commitments`; throws `ApsUnauthorizedError('Commitments')` on `'Unauthorized'` and validates `grants` array, `entries` array, and non-negative safe integer `next_block` |
 | `apsTransaction` | `(answer: ApsQueryResult) => Hex.Hex \| null` | Unwraps `Transaction` padded wire hex (or `null`); pass non-null values to `decodeApsTransactionAnswer` |
 | `apsExecuted` | `(receipt: ApsTransactionReceipt) => ApsReceiptExecutionResult` | Returns `receipt.result` |
 | `isSuccess` | `(result: ApsReceiptExecutionResult \| ApsCallResult) => boolean` | Returns `'Success' in result` |

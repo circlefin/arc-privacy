@@ -100,7 +100,7 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_UINT64,
   parseQuantity,
-  sleep,
+  sleepUntilNextPoll,
   throwIfAborted,
   toAddress,
   toBytes32,
@@ -482,7 +482,8 @@ function accountOrContext(aps: ApsQueryContext, account?: Address.Address): Addr
  */
 function receiptOf(commitment: Hex.Hex, answer: ApsQueryResult): ApsTransactionReceipt | null {
   const receipt = apsTransactionReceipt(answer)
-  if (receipt !== null && receipt.commitment.toLowerCase() !== commitment.toLowerCase()) {
+  if (receipt === null) return null
+  if (receipt.commitment.toLowerCase() !== commitment.toLowerCase()) {
     throw new UnexpectedApsAnswerError(
       `TransactionReceipt of ${commitment}`,
       `TransactionReceipt of ${receipt.commitment}`,
@@ -613,7 +614,9 @@ export type ApsCommitmentListing = {
 /**
  * The commitments `account` signed over finalized blocks `fromBlock..=toBlock`, read one
  * `Commitments` query per page. `toBlock` defaults to `MAX_UINT64`, which reads to the enclave's
- * finalized tip. Throws `ApsUnauthorizedError` as `queryApsCommitments` does.
+ * finalized tip. Throws `ApsUnauthorizedError` as `queryApsCommitments` does, and
+ * `InvalidResponseError` if a page returns `next_block` below the requested block or equal to it
+ * with non-empty entries.
  * For another account, use `queryApsCommitments` to save and compare each page's grant coverage.
  * If a new or widened grant covers unread blocks below a saved cursor, query those blocks again.
  */
@@ -628,10 +631,16 @@ export async function listApsCommitments(
   for (;;) {
     const page = await queryApsCommitments(aps, { account, fromBlock: nextBlock, toBlock })
     entries.push(...page.entries)
-    nextBlock = BigInt(page.next_block)
-    if (nextBlock > toBlock || page.entries.length < MAX_COMMITMENT_PAGE_ENTRIES) {
-      return { entries, nextBlock }
+    const cursor = BigInt(page.next_block)
+    if (cursor < nextBlock || (cursor === nextBlock && page.entries.length > 0)) {
+      throw new InvalidResponseError(
+        `Commitments page did not advance next_block: requested ${nextBlock}, got ${cursor}`,
+      )
     }
+    if (cursor > toBlock || page.entries.length < MAX_COMMITMENT_PAGE_ENTRIES) {
+      return { entries, nextBlock: cursor }
+    }
+    nextBlock = cursor
   }
 }
 
@@ -907,8 +916,10 @@ export const TRANSIENT_RPC_ERROR_CODES: ReadonlySet<number> = new Set([
 /** A query that a wait sends many times. */
 type PolledQuery = {
   send(): Promise<ApsQueryResult>
-  /** Whether the wait must prepare the query again before the next send. */
+  /** Whether the wait should prepare the query again when time remains before the deadline. */
   isAged(): boolean
+  /** Whether the query has reached the enclave's freshness limit and must be re-signed before sending. */
+  isExpired(): boolean
 }
 
 /**
@@ -918,11 +929,12 @@ type PolledQuery = {
  */
 async function polledQuery(aps: ApsQueryContext, body: ApsQueryBody): Promise<PolledQuery> {
   const permit = apsPermitOf(aps)
-  if (permit !== undefined) return { send: () => permit.query(body), isAged: () => false }
+  if (permit !== undefined) return { send: () => permit.query(body), isAged: () => false, isExpired: () => false }
   const sealed = await sealApsQuery(aps, body)
   return {
     send: async () => openApsQueryResult(sealed.resultKeyPair, await requestApsPrivateQuery(aps, sealed.ciphertext)),
     isAged: () => apsQueryTimestamp() - sealed.query.message.signedAt >= RECEIPT_QUERY_REUSE_SECS,
+    isExpired: () => apsQueryTimestamp() - sealed.query.message.signedAt >= BigInt(QUERY_FRESHNESS_PAST_SECS),
   }
 }
 
@@ -949,21 +961,24 @@ export type ApsReceiptWaitOptions = WaitOptions & {
  * `ApsTransactionExpiredError` when there is still none. The transaction did not use its nonce.
  *
  * RPC errors `-32005`, `-32006`, `-32007`, and `-32603` also poll until the timeout. On `-32602`,
- * for example when the local clock is behind the enclave's, new queries are signed once, and a
- * second `-32602` in a row throws. Any other error throws at once, and so does an answer with the
+ * for example when the local clock is behind the enclave's, the wait signs a new query of the kind
+ * that failed; a second `-32602` in a row from the same kind throws (only a successful read of that
+ * kind clears the retry budget). Any other error throws at once, and so does an answer with the
  * receipt of another commitment, as `UnexpectedApsAnswerError`.
  *
  * One signed query is resent until it is 60 s old; then a new one is signed with a new result key.
- * The query stays valid until it is 90 s old, so the last poll before `timeoutMs` reuses it, and
- * no new query is signed after `timeoutMs` passes. The `Commitments` query follows the same rule,
- * and is signed only after a finalized block is past `expiry`.
+ * A still-fresh query (under 90 s old) is reused for the last poll at `timeoutMs`, while a query
+ * that has reached 90 s is always re-signed before sending. No new query is signed once `timeoutMs`
+ * passes; each sleep is capped to the remaining time so one final poll runs at `timeoutMs`. The
+ * `Commitments` query follows the same rule, and is signed only after a finalized block is past
+ * `expiry`.
  *
  * With `aps.permit`, no query is signed: each poll is a permit query. The permit must list
  * `Receipt`, and a poll that the permit cannot send throws `ApsPermitError` at once. A permit that
  * does not list `Commitments` cannot check `expiry`, so the wait then polls until the timeout, as
- * it does without `expiry`. After one `-32602` the wait polls again, and a second `-32602` in a
- * row throws. An enclave that does not serve permit queries answers `-32601`, so the wait throws
- * at once.
+ * it does without `expiry`. After one `-32602` the wait polls again for that kind, and a second
+ * `-32602` in a row from the same kind throws. An enclave that does not serve permit queries answers
+ * `-32601`, so the wait throws at once.
  */
 export async function waitForApsTransactionReceipt(
   aps: ApsQueryContext,
@@ -977,24 +992,8 @@ export async function waitForApsTransactionReceipt(
   const expiry = aps.permit?.allows(ApsQueryKind.Commitments) === false ? undefined : options.expiry
   const deadline = Date.now() + timeoutMs
   const body = apsQueryBody.receipt(commitment)
-  let pastExpiry: bigint | undefined
-  let commitmentsQuery: PolledQuery | undefined
-  // The finalized Arc block past `expiry`, once the enclave has finalized it too.
-  const enclaveBlockPastExpiry = async (signedExpiry: bigint): Promise<bigint | undefined> => {
-    pastExpiry ??= await finalizedArcBlockPastExpiry(aps, signedExpiry)
-    throwIfAborted(signal)
-    if (pastExpiry === undefined) return undefined
-    // The same rule as the receipt query: no new query after the deadline, and an aged one is
-    // reused for the last poll before it.
-    if (commitmentsQuery === undefined || (commitmentsQuery.isAged() && deadline - Date.now() > intervalMs)) {
-      if (Date.now() >= deadline) throw timedOut()
-      commitmentsQuery = await polledQuery(aps, apsQueryBody.commitments(pastExpiry, pastExpiry))
-      throwIfAborted(signal)
-    }
-    const page = apsCommitments(await commitmentsQuery.send())
-    throwIfAborted(signal)
-    return BigInt(page.next_block) > pastExpiry ? pastExpiry : undefined
-  }
+  const shouldResign = (query: PolledQuery) =>
+    query.isExpired() || (query.isAged() && deadline - Date.now() > intervalMs)
   let lastErrorCode: number | undefined
   const timedOut = () =>
     new WaitTimeoutError(
@@ -1003,12 +1002,42 @@ export async function waitForApsTransactionReceipt(
           ? 'the enclave still has no receipt the signer may read'
           : `the last request failed with RPC error ${lastErrorCode}`),
     )
-  let receiptQuery = await polledQuery(aps, body)
-  let resign = false
-  let resignedAfterInvalid = false
-  const readReceipt = async () => receiptOf(commitment, await receiptQuery.send())
+  type PollSlot = { query: PolledQuery | undefined; resign: boolean; invalidRetryUsed: boolean }
+  const receiptSlot: PollSlot = { query: await polledQuery(aps, body), resign: false, invalidRetryUsed: false }
+  const commitmentsSlot: PollSlot = { query: undefined, resign: false, invalidRetryUsed: false }
+  let activeSlot: PollSlot | undefined
+  const takeActiveSlot = (): PollSlot | undefined => {
+    const slot = activeSlot
+    activeSlot = undefined
+    return slot
+  }
+  const sendSlot = async (slot: PollSlot, queryBody: ApsQueryBody): Promise<ApsQueryResult> => {
+    if (slot.query === undefined || slot.resign || shouldResign(slot.query)) {
+      if (Date.now() >= deadline) throw timedOut()
+      slot.query = await polledQuery(aps, queryBody)
+      slot.resign = false
+      throwIfAborted(signal)
+    }
+    activeSlot = slot
+    const answer = await slot.query.send()
+    activeSlot = undefined
+    slot.invalidRetryUsed = false
+    return answer
+  }
+  const readReceipt = async () => receiptOf(commitment, await sendSlot(receiptSlot, body))
+  let pastExpiry: bigint | undefined
+  // The finalized Arc block past `expiry`, once the enclave has finalized it too.
+  const enclaveBlockPastExpiry = async (signedExpiry: bigint): Promise<bigint | undefined> => {
+    pastExpiry ??= await finalizedArcBlockPastExpiry(aps, signedExpiry)
+    throwIfAborted(signal)
+    if (pastExpiry === undefined) return undefined
+    const page = apsCommitments(await sendSlot(commitmentsSlot, apsQueryBody.commitments(pastExpiry, pastExpiry)))
+    throwIfAborted(signal)
+    return BigInt(page.next_block) > pastExpiry ? pastExpiry : undefined
+  }
   for (;;) {
     throwIfAborted(signal)
+    activeSlot = undefined
     try {
       const receipt = await readReceipt()
       throwIfAborted(signal)
@@ -1023,27 +1052,19 @@ export async function waitForApsTransactionReceipt(
         throw new ApsTransactionExpiredError(commitment, expiry, expiredAt)
       }
       lastErrorCode = undefined
-      resignedAfterInvalid = false
     } catch (error) {
       throwIfAborted(signal)
+      const failedSlot = takeActiveSlot()
       const code = apsRpcErrorCode(error)
-      if (code === APS_RPC_ERROR_CODES.InvalidRequest && !resignedAfterInvalid) {
-        resign = true
-        resignedAfterInvalid = true
+      if (code === APS_RPC_ERROR_CODES.InvalidRequest && failedSlot !== undefined && !failedSlot.invalidRetryUsed) {
+        failedSlot.resign = true
+        failedSlot.invalidRetryUsed = true
       } else if (code === undefined || !TRANSIENT_RPC_ERROR_CODES.has(code)) {
         throw error
       }
       lastErrorCode = code
     }
-    if (Date.now() >= deadline) throw timedOut()
-    await sleep(intervalMs, signal)
-    throwIfAborted(signal)
-    if (resign || (receiptQuery.isAged() && deadline - Date.now() > intervalMs)) {
-      if (Date.now() >= deadline) throw timedOut()
-      receiptQuery = await polledQuery(aps, body)
-      if (resign) commitmentsQuery = undefined
-      resign = false
-    }
+    await sleepUntilNextPoll(deadline, intervalMs, timedOut, signal)
   }
 }
 

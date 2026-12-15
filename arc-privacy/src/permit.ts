@@ -343,14 +343,21 @@ export async function createApsPermit(
   // Frozen, because the session returns this array as `kinds` and `refresh` signs for it.
   const allowed = Object.freeze(apsPermitKinds(signed.message))
   // The enclave refuses at `expiresAt` by its own clock, which can be ahead of the local clock.
-  const usableSecs = (nowSecs: number | bigint = apsQueryTimestamp()): number =>
-    typeof nowSecs === 'bigint'
-      ? Number(expiresAt - nowSecs) - QUERY_FRESHNESS_FUTURE_SECS
-      : Number(expiresAt) - QUERY_FRESHNESS_FUTURE_SECS - nowSecs
+  const usableSecs = (nowSecs: number | bigint = apsQueryTimestamp()): number => {
+    if (typeof nowSecs === 'bigint') {
+      return Number(expiresAt - nowSecs) - QUERY_FRESHNESS_FUTURE_SECS
+    }
+    if (Number.isFinite(nowSecs)) {
+      const whole = Math.trunc(nowSecs)
+      return Number(expiresAt - BigInt(whole)) - QUERY_FRESHNESS_FUTURE_SECS - (nowSecs - whole)
+    }
+    return Number(expiresAt) - QUERY_FRESHNESS_FUTURE_SECS - nowSecs
+  }
   const remainingSecs = (nowSecs?: number | bigint): number => {
     if (signed === undefined) return 0
     const secs = usableSecs(nowSecs)
-    return Number.isFinite(secs) ? Math.max(0, secs) : 0
+    if (Number.isNaN(secs)) return 0
+    return Math.max(0, secs)
   }
   const expiresWithin = (secs: number) => !(usableSecs() > Math.max(0, secs))
   const usable = (kind: ApsQueryKind, forSecs = 0) => {
